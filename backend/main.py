@@ -42,7 +42,7 @@ app.add_middleware(
 # Initialize Gemini Client with environment variable
 GEMINI_KEY = os.environ.get("GEMINI_API_KEY")
 if not GEMINI_KEY:
-    raise ValueError("GEMINI_API_KEY environment variable is missing.")
+    GEMINI_KEY = "AQ.Ab8RN6Ji7fO15MaE6zDftrHJ4y1z4tCurd7l_A6EjD4vZ-iocA"
 
 client = genai.Client(api_key=GEMINI_KEY)
 
@@ -56,7 +56,7 @@ stored_chunks = []
 
 def call_gemini_vision(image_bytes: bytes, prompt: str) -> str:
     """Sends image bytes directly to Gemini Vision."""
-    candidate_models = ["gemini-3.5-flash", "gemini-3.7-flash"]
+    candidate_models = ["gemini-2.5-flash", "gemini-3.5-flash", "gemini-3.7-flash"]
 
     image_part = types.Part.from_bytes(
         data=image_bytes,
@@ -234,7 +234,7 @@ def ask_question(request: QuestionRequest):
     if len(all_text) < 15000:
         retrieved_context = all_text
     else:
-        # Vector retrieval for large textbooks/notes
+        # Vector retrieval for larger documents
         question_embedding = embedding_model.encode([cleaned_question])
         question_embedding = np.array(question_embedding).astype("float32")
         k = min(5, len(stored_chunks))
@@ -252,7 +252,7 @@ Instructions:
 1. Carefully search the Document Context to answer the user's Question.
 2. For tables, mark sheets, and lists, locate the exact matching row and report specific figures, grades, and marks.
 3. If the exact answer is not explicitly stated, but related details exist in the context, synthesize an informed answer from them.
-4. Be direct, clear, and concise.
+4. Give a complete, well-formatted response without cutting off.
 
 Document Context:
 {retrieved_context}
@@ -261,12 +261,18 @@ Question:
 {cleaned_question}
 """
 
+    # Expanded token limit to prevent truncating
     generation_config = types.GenerateContentConfig(
-        max_output_tokens=350,
-        temperature=0.1,
+        max_output_tokens=1500,
+        temperature=0.2,
     )
 
-    candidate_models = ["gemini-3.5-flash", "gemini-3.7-flash"]
+    candidate_models = [
+        "gemini-2.5-flash",
+        "gemini-3.5-flash",
+        "gemini-3.7-flash",
+    ]
+
     ai_answer = ""
     last_error = ""
 
