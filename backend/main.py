@@ -25,7 +25,7 @@ app = FastAPI(
     version="1.0.0",
 )
 
-# Enable CORS for React frontend (local and deployed Render origins)
+# Enable CORS for React frontend
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -33,6 +33,7 @@ app.add_middleware(
         "http://127.0.0.1:5173",
         "http://localhost:3000",
         "https://askmynotes-frontend-eize.onrender.com",
+        "https://working-ask-my-notes-frontend.onrender.com",
     ],
     allow_credentials=True,
     allow_methods=["*"],
@@ -261,7 +262,6 @@ Question:
 {cleaned_question}
 """
 
-    # Expanded token limit to prevent truncating
     generation_config = types.GenerateContentConfig(
         max_output_tokens=1500,
         temperature=0.2,
