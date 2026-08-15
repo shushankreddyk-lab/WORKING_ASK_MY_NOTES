@@ -32,7 +32,6 @@ app.add_middleware(
         "http://localhost:5173",
         "http://127.0.0.1:5173",
         "http://localhost:3000",
-        "https://askmynotes-frontend-eize.onrender.com",
         "https://working-ask-my-notes-frontend.onrender.com",
     ],
     allow_credentials=True,
