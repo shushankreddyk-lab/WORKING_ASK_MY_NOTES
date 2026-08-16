@@ -102,7 +102,7 @@ function App() {
             {uploading ? "Uploading..." : "Choose File"}
             <input
               type="file"
-              accept=".pdf,.docx,.doc,.pptx,.ppt,.xlsx,.xls,.txt,.md,.csv,.json,.py,.js"
+              accept=".pdf,.docx,.doc,.pptx,.ppt,.xlsx,.xls,.png,.jpg,.jpeg,.webp,.txt,.md,.csv,.json,.py,.js"
               onChange={handleFileChange}
               disabled={uploading}
               hidden

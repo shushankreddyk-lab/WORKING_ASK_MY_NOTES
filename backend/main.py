@@ -1,14 +1,13 @@
 import io
 import os
-import faiss
-import numpy as np
-import pandas as pd
-from PIL import Image
-import pypdfium2 as pdfium
+import re
+
 from pypdf import PdfReader
+import pypdfium2 as pdfium
 from docx import Document
 from pptx import Presentation
-from sentence_transformers import SentenceTransformer
+import pandas as pd
+
 from fastapi import FastAPI, UploadFile, File, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -16,16 +15,14 @@ from google import genai
 from google.genai import types
 from dotenv import load_dotenv
 
-# Load local .env file if present
 load_dotenv()
 
 app = FastAPI(
-    title="AskMyNotes Robust Multi-Format API",
-    description="FastAPI backend supporting standard files, scanned PDFs/OCR, and Gemini synthesis",
+    title="AskMyNotes Multi-Format API",
+    description="FastAPI backend supporting PDFs (incl. scanned/OCR), Word, Excel, PowerPoint, images, and Gemini synthesis",
     version="1.0.0",
 )
 
-# Enable CORS for React frontend
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -39,31 +36,28 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Initialize Gemini Client with environment variable
+# API key must come from an environment variable — never hardcode it.
 GEMINI_KEY = os.environ.get("GEMINI_API_KEY")
 if not GEMINI_KEY:
-    GEMINI_KEY = "AQ.Ab8RN6Ji7fO15MaE6zDftrHJ4y1z4tCurd7l_A6EjD4vZ-iocA"
+    raise RuntimeError(
+        "GEMINI_API_KEY environment variable is not set. "
+        "Add it to a local .env file, or set it in Render's Environment tab."
+    )
 
 client = genai.Client(api_key=GEMINI_KEY)
 
-# Load lightweight sentence transformer model once at startup
-embedding_model = SentenceTransformer("all-MiniLM-L6-v2")
-
-# In-memory FAISS vector index & text store
-faiss_index = None
+# In-memory storage. Resets whenever the server restarts.
 stored_chunks = []
+
+CANDIDATE_TEXT_MODELS = ["gemini-2.5-flash", "gemini-3.5-flash"]
+CANDIDATE_VISION_MODELS = ["gemini-2.5-flash", "gemini-3.5-flash"]
 
 
 def call_gemini_vision(image_bytes: bytes, prompt: str) -> str:
-    """Sends image bytes directly to Gemini Vision."""
-    candidate_models = ["gemini-2.5-flash", "gemini-3.5-flash", "gemini-3.7-flash"]
+    """Sends image bytes directly to Gemini for OCR/description."""
+    image_part = types.Part.from_bytes(data=image_bytes, mime_type="image/png")
 
-    image_part = types.Part.from_bytes(
-        data=image_bytes,
-        mime_type="image/png",
-    )
-
-    for model_name in candidate_models:
+    for model_name in CANDIDATE_VISION_MODELS:
         try:
             res = client.models.generate_content(
                 model=model_name,
@@ -81,11 +75,11 @@ def extract_text_from_file(filename: str, contents: bytes) -> str:
     ext = os.path.splitext(filename)[1].lower()
     text = ""
 
-    # 1. Plain Text, Markdown, Code, CSV
+    # Plain text-like formats
     if ext in [".txt", ".md", ".csv", ".json", ".py", ".js", ".html"]:
         text = contents.decode("utf-8", errors="ignore")
 
-    # 2. PDF Files (Direct extraction + Vision OCR for scanned sheets)
+    # PDF: direct extraction first, OCR fallback for scanned pages
     elif ext == ".pdf":
         try:
             reader = PdfReader(io.BytesIO(contents))
@@ -96,33 +90,30 @@ def extract_text_from_file(filename: str, contents: bytes) -> str:
         except Exception:
             text = ""
 
-        # If scanned document or empty text
         if len(text.strip()) < 30:
             pdf = pdfium.PdfDocument(contents)
             extracted_pages = []
             for i in range(len(pdf)):
                 page = pdf[i]
                 pil_image = page.render(scale=2).to_pil()
-
-                # Convert PIL Image to PNG bytes
                 img_byte_arr = io.BytesIO()
                 pil_image.save(img_byte_arr, format="PNG")
                 img_bytes = img_byte_arr.getvalue()
 
                 page_text = call_gemini_vision(
                     img_bytes,
-                    "Extract and transcribe all text, marks, grades, subject codes, and tables verbatim.",
+                    "Extract and transcribe all text, marks, and tables verbatim.",
                 )
                 if page_text:
                     extracted_pages.append(page_text)
             text = "\n\n".join(extracted_pages)
 
-    # 3. Microsoft Word (.docx)
+    # Word documents
     elif ext == ".docx":
         doc = Document(io.BytesIO(contents))
-        text = "\n".join([p.text for p in doc.paragraphs if p.text.strip()])
+        text = "\n".join(p.text for p in doc.paragraphs if p.text.strip())
 
-    # 4. Microsoft PowerPoint (.pptx)
+    # PowerPoint
     elif ext == ".pptx":
         prs = Presentation(io.BytesIO(contents))
         for slide in prs.slides:
@@ -131,18 +122,18 @@ def extract_text_from_file(filename: str, contents: bytes) -> str:
                     for paragraph in shape.text_frame.paragraphs:
                         text += paragraph.text + "\n"
 
-    # 5. Microsoft Excel (.xlsx, .xls)
+    # Excel
     elif ext in [".xlsx", ".xls"]:
         excel_data = pd.read_excel(io.BytesIO(contents), sheet_name=None)
         for sheet_name, df in excel_data.items():
             text += f"\n--- Sheet: {sheet_name} ---\n"
             text += df.to_string(index=False) + "\n"
 
-    # 6. Direct Image uploads (.png, .jpg, .jpeg, .webp)
+    # Direct image uploads
     elif ext in [".png", ".jpg", ".jpeg", ".webp"]:
         text = call_gemini_vision(
             contents,
-            "Extract all text, numbers, grades, tables, and notes verbatim.",
+            "Extract all text, numbers, tables, and notes verbatim.",
         )
 
     else:
@@ -156,10 +147,16 @@ def chunk_text(text: str, chunk_size: int = 100, overlap: int = 20):
     chunks = []
     step = max(chunk_size - overlap, 1)
     for i in range(0, len(words), step):
-        chunk = " ".join(words[i : i + chunk_size])
+        chunk = " ".join(words[i:i + chunk_size])
         if chunk.strip():
             chunks.append(chunk)
     return chunks
+
+
+def score_chunk(chunk: str, question_words: set) -> int:
+    """Lightweight keyword-overlap relevance score — no ML libraries needed."""
+    chunk_words = set(re.findall(r"\w+", chunk.lower()))
+    return len(chunk_words & question_words)
 
 
 @app.get("/")
@@ -174,36 +171,24 @@ def health_check():
 
 @app.post("/upload")
 async def upload_file(file: UploadFile = File(...)):
-    global faiss_index, stored_chunks
+    global stored_chunks
 
     try:
         contents = await file.read()
         extracted_text = extract_text_from_file(file.filename, contents)
     except Exception as e:
         print("Upload processing error:", str(e))
-        raise HTTPException(
-            status_code=400, detail=f"Failed to process file: {str(e)}"
-        )
+        raise HTTPException(status_code=400, detail=f"Failed to process file: {str(e)}")
 
     if not extracted_text:
-        raise HTTPException(
-            status_code=400, detail="No readable text found in file."
-        )
+        raise HTTPException(status_code=400, detail="No readable text found in file.")
 
-    chunks = chunk_text(extracted_text)
-
-    # Encode embeddings and load into FAISS
-    embeddings = embedding_model.encode(chunks)
-    embeddings = np.array(embeddings).astype("float32")
-
-    faiss_index = faiss.IndexFlatL2(embeddings.shape[1])
-    faiss_index.add(embeddings)
-    stored_chunks = chunks
+    stored_chunks = chunk_text(extracted_text)
 
     return {
         "filename": file.filename,
         "characters_extracted": len(extracted_text),
-        "chunks_stored": len(chunks),
+        "chunks_stored": len(stored_chunks),
     }
 
 
@@ -226,33 +211,26 @@ def ask_question(request: QuestionRequest):
     if not stored_chunks:
         return QuestionResponse(
             question=cleaned_question,
-            answer="Please upload a document first before asking a question.",
+            answer="Please upload a file first before asking a question.",
         )
 
-    # Full context strategy for concise documents (like grade sheets/memos)
     all_text = "\n\n".join(stored_chunks)
+
     if len(all_text) < 15000:
         retrieved_context = all_text
     else:
-        # Vector retrieval for larger documents
-        question_embedding = embedding_model.encode([cleaned_question])
-        question_embedding = np.array(question_embedding).astype("float32")
-        k = min(5, len(stored_chunks))
-        distances, indices = faiss_index.search(question_embedding, k)
-        relevant_chunks = [
-            stored_chunks[i] for i in indices[0] if i < len(stored_chunks)
-        ]
-        retrieved_context = "\n\n".join(relevant_chunks)
+        question_words = set(re.findall(r"\w+", cleaned_question.lower()))
+        scored = sorted(stored_chunks, key=lambda c: score_chunk(c, question_words), reverse=True)
+        retrieved_context = "\n\n".join(scored[:5])
 
-    # Synthesis prompt
     prompt = f"""
 You are an intelligent study and document assistant.
 
 Instructions:
 1. Carefully search the Document Context to answer the user's Question.
-2. For tables, mark sheets, and lists, locate the exact matching row and report specific figures, grades, and marks.
+2. For tables, sheets, and lists, locate the exact matching row and report specific figures.
 3. If the exact answer is not explicitly stated, but related details exist in the context, synthesize an informed answer from them.
-4. Give a complete, well-formatted response without cutting off.
+4. Give a complete, well-formatted response.
 
 Document Context:
 {retrieved_context}
@@ -266,16 +244,10 @@ Question:
         temperature=0.2,
     )
 
-    candidate_models = [
-        "gemini-2.5-flash",
-        "gemini-3.5-flash",
-        "gemini-3.7-flash",
-    ]
-
     ai_answer = ""
     last_error = ""
 
-    for model_name in candidate_models:
+    for model_name in CANDIDATE_TEXT_MODELS:
         try:
             response = client.models.generate_content(
                 model=model_name,
